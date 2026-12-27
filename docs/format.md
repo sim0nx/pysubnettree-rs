@@ -67,7 +67,8 @@ The decoder rejects any file that has:
 
 - a wrong magic, version, flags, or checksum;
 - truncated data or trailing bytes;
-- lengths or counts larger than the remaining data (this bounds memory allocation);
+- lengths or counts larger than the remaining data (memory is only reserved for a limited number
+  of items, more is allocated as they are read);
 - unsorted or duplicate entries, host bits set, prefix lengths out of range, or addresses out of
   range;
 - string ids out of range or not in order of first use, unused or duplicate strings;

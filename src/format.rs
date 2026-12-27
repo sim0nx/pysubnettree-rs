@@ -191,9 +191,16 @@ pub fn write<P, W: Write>(tree: &Tree<P>, out: W) -> io::Result<W> {
     out.finish()
 }
 
+/// Room to reserve for `count` items read from a file. The count may be wrong: it is at most the
+/// size of the file, but items take several times more memory than bytes in the file. Real items
+/// beyond the limit grow the vector as they are read.
+fn reserve(count: usize) -> usize {
+    count.min(64 * 1024)
+}
+
 fn decode_table<A: Addr>(r: &mut Reader<'_>, value_count: usize) -> Result<PrefixTable<A>, DecodeError> {
     let n = r.count()?;
-    let mut entries = Vec::with_capacity(n);
+    let mut entries = Vec::with_capacity(reserve(n));
     let mut prev = 0u128;
     for _ in 0..n {
         let Some(addr) = prev.checked_add(r.varint()?).and_then(A::from_u128) else {
@@ -249,7 +256,7 @@ pub fn decode<P: Default>(data: &[u8]) -> Result<Tree<P>, DecodeError> {
     let mut r = Reader::new(body);
     r.pos = HEADER_LEN;
     let n = r.count()?;
-    let mut types: Vec<TypeDesc> = Vec::with_capacity(n);
+    let mut types: Vec<TypeDesc> = Vec::with_capacity(reserve(n));
     for _ in 0..n {
         let Some(kind) = TypeKind::from_u8(r.u8()?) else {
             return err("unknown type kind");
@@ -288,7 +295,7 @@ type Values = Encodings;
 /// The strings and values sections.
 fn decode_values(r: &mut Reader<'_>, types: &[TypeDesc]) -> Result<(StringSet, Values), DecodeError> {
     let n = r.count()?;
-    let mut items = Vec::with_capacity(n);
+    let mut items = Vec::with_capacity(reserve(n));
     for _ in 0..n {
         items.push(r.str()?);
     }
@@ -497,6 +504,21 @@ mod tests {
         // earlier versions encode values differently
         for version in [0, 1, 2, VERSION + 1] {
             assert!(decode::<()>(&file(version, &[0, 0, 0, 0, 0])).is_err(), "version {version}");
+        }
+    }
+
+    /// A count may be as large as the file, the memory reserved for it may not: items take several
+    /// times more memory than their bytes in the file.
+    #[test]
+    fn wrong_counts() {
+        assert_eq!(reserve(10), 10);
+        assert_eq!(reserve(usize::MAX), 64 * 1024);
+        for sections in [0, 1, 3, 4] {
+            // types | strings | ipv4 | ipv6
+            let mut body = vec![0; sections];
+            put_len(&mut body, 1 << 20);
+            body.resize(body.len() + (1 << 20), 0xff);
+            assert!(decode::<()>(&file(VERSION, &body)).is_err());
         }
     }
 
