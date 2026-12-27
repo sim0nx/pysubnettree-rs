@@ -138,19 +138,19 @@ Full 2016 routeviews table, IPv4 and IPv6, with AS numbers as values. The table 
 reproduce it.
 
 <!-- bench:start -->
-AMD Ryzen 9 3900X 12-Core Processor, Python 3.13.5, pysubnettree-rs 0.5.1, pysubnettree 0.38.1; 1,000,000 lookups per set, median of 3 passes in each of 3 processes.
+AMD Ryzen 9 3900X 12-Core Processor, Python 3.13.5, pysubnettree-rs 0.6.0, pysubnettree 0.38.1; 1,000,000 lookups per set, median of 3 passes in each of 3 processes.
 
 | | pysubnettree-rs | [pysubnettree](https://github.com/zeek/pysubnettree) |
 |---|---:|---:|
-| Load 644,586 networks | 0.26 s | 0.33 s |
-| Lookup, addresses inside table networks | 159 ns | 1199 ns |
-| Lookup, random addresses | 113 ns | 803 ns |
-| of which Python loop and call overhead | 29 ns | 32 ns |
+| Load 644,586 networks | 0.29 s | 0.34 s |
+| Lookup, addresses inside table networks | 182 ns | 1279 ns |
+| Lookup, random addresses | 126 ns | 825 ns |
+| of which Python loop and call overhead | 33 ns | 34 ns |
 | Memory (RSS increase) | 16 MB | 98 MB |
-| Save to file (size) | 0.011 s (4.3 MB) | n/a |
-| Load from file | 0.028 s | n/a |
-| Load from file, a distinct dataclass per network (35 MB) | 0.198 s | n/a |
-| same, `eager=True` (builds every value object up front) | 2.132 s | n/a |
+| Save to file (size) | 0.012 s (4.3 MB) | n/a |
+| Load from file | 0.031 s | n/a |
+| Load from file, a distinct dataclass per network (35 MB) | 0.200 s | n/a |
+| same, `eager=True` (builds every value object up front) | 2.282 s | n/a |
 <!-- bench:end -->
 
 ### Compared to other algorithms
