@@ -3,6 +3,7 @@
 import dataclasses
 import enum
 import gc
+import os
 import pickle
 import threading
 import weakref
@@ -82,6 +83,20 @@ def test_dump_is_atomic(tmp_path):
         t.join()
     assert path.read_bytes() in expected
     assert sorted(p.name for p in tmp_path.iterdir()) == ['tree.pst', 'tree.pst.tmp', 'victim.txt'], 'no temporary file left'
+
+
+@pytest.mark.skipif(os.name != 'posix', reason='POSIX file permissions')
+def test_dump_keeps_permissions(tree, tmp_path):
+    path = tmp_path / 'tree.pst'
+    tree.dump(path)
+    default = path.stat().st_mode
+    for mode in (0o600, 0o664):
+        path.chmod(mode)
+        tree.dump(path)
+        assert path.stat().st_mode & 0o777 == mode
+    path.unlink()
+    tree.dump(path)
+    assert path.stat().st_mode == default
 
 
 def test_unused_types_are_not_saved():

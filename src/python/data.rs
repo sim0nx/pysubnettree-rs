@@ -289,6 +289,8 @@ fn write_atomically(path: &Path, write: impl FnOnce(&mut File) -> io::Result<()>
     let (file, tmp) = create_temporary(path)?;
     let written = (|| {
         let mut file = file;
+        #[cfg(unix)]
+        copy_mode(path, &file)?;
         write(&mut file)?;
         file.sync_all()?;
         drop(file);
@@ -306,6 +308,20 @@ fn write_atomically(path: &Path, write: impl FnOnce(&mut File) -> io::Result<()>
         let _ = File::open(dir).and_then(|d| d.sync_all());
     }
     Ok(())
+}
+
+/// Gives `file` the permissions of the file it will replace, if there is one: a private file must
+/// not become readable by others. Called before anything is written.
+#[cfg(unix)]
+fn copy_mode(replaced: &Path, file: &File) -> io::Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+    let mode = |m: &std::fs::Metadata| m.permissions().mode() & 0o777;
+    match std::fs::metadata(replaced) {
+        Ok(old) if old.is_file() && mode(&old) != mode(&file.metadata()?) => {
+            file.set_permissions(std::fs::Permissions::from_mode(mode(&old)))
+        }
+        _ => Ok(()),
+    }
 }
 
 /// Creates a new file `<path>.<random>.tmp`, retrying with another name if it exists.
