@@ -224,11 +224,37 @@ impl<P> Tree<P> {
     /// # Panics
     /// If more than `u32::MAX` types are registered.
     pub fn register_type(&mut self, desc: &TypeDesc) -> u32 {
-        let pos = self.types.iter().position(|t| t == desc).unwrap_or_else(|| {
-            self.types.push(desc.clone());
-            self.types.len() - 1
-        });
-        u32::try_from(pos).expect("too many types")
+        let pos = self.types.iter().position(|t| t == desc);
+        pos.map_or_else(|| self.add_type(desc), |pos| u32::try_from(pos).expect("too many types"))
+    }
+
+    /// Registers a type under a new id even if one with the same description exists: for a class
+    /// that was defined again. The caller makes sure that only one of them is used by values
+    /// (see [`Tree::used_types`]): files identify types by their description.
+    pub(crate) fn add_type(&mut self, desc: &TypeDesc) -> u32 {
+        self.types.push(desc.clone());
+        u32::try_from(self.types.len() - 1).expect("too many types")
+    }
+
+    /// Which registered types the values of the networks use, by type id. The tree must be
+    /// compiled.
+    pub(crate) fn used_types(&self) -> Vec<bool> {
+        debug_assert!(!self.is_dirty());
+        let mut used = vec![false; self.types.len()];
+        let mut seen = vec![false; self.values.len()];
+        for id in self.v4.value_ids().chain(self.v6.value_ids()) {
+            if !std::mem::replace(&mut seen[id as usize], true) {
+                visit_refs(self.values.encoded(id), &self.types, |_| {}, |t| used[t as usize] = true);
+            }
+        }
+        used
+    }
+
+    /// Removes all networks and values, but keeps the registered types and their ids. Returns
+    /// the previous contents.
+    pub(crate) fn take_contents(&mut self) -> Self {
+        let types = self.types.clone();
+        std::mem::replace(self, Self { types, ..Self::new() })
     }
 
     /// The strings referenced by the encoded values.

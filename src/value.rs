@@ -69,6 +69,18 @@ impl Value {
     pub fn from_u64(v: u64) -> Self {
         i64::try_from(v).map_or(Self::UInt(v), Self::Int)
     }
+
+    /// True if the value contains an object or enum member of this type.
+    #[must_use]
+    pub fn uses_type(&self, id: u32) -> bool {
+        match self {
+            Self::Object(t, fields) => *t == id || fields.iter().any(|(_, v)| v.uses_type(id)),
+            Self::Enum(t, v) => *t == id || v.uses_type(id),
+            Self::Seq(items) => items.iter().any(|v| v.uses_type(id)),
+            Self::Map(fields) => fields.iter().any(|(_, v)| v.uses_type(id)),
+            _ => false,
+        }
+    }
 }
 
 /// Kind of a registered type.

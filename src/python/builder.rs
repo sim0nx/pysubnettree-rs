@@ -48,6 +48,11 @@ struct Undo {
 }
 
 impl Undo {
+    /// True if a value to restore uses this type.
+    fn uses_type(&self, id: u32) -> bool {
+        self.replaced.values().any(|v| v.uses_type(id))
+    }
+
     /// Records the state of `net` before it is changed, the first time it is changed.
     fn record(&mut self, tree: &Tree<Slot>, net: Network) {
         let Some(previous) = tree.get_exact(net) else {
@@ -200,11 +205,14 @@ impl SubnetTreeBuilder {
         items: impl IntoIterator<Item = (Network, Item)>,
         mut undo: Option<&mut Undo>,
     ) -> PyResult<(usize, Vec<Slot>)> {
+        let mut unused = Vec::new(); // before the guard: dropped after it, on errors too
         let mut guard = self.write(py);
         let data = &mut *guard;
-        let map = data.map_types(py, local_types)?;
+        // types which values to be restored by this or another `insert_many` call may use
+        let others = data.inserting > usize::from(undo.is_some());
+        let pinned = |id| others || undo.as_deref().is_some_and(|u| u.uses_type(id));
+        let map = data.map_types(py, local_types, pinned, &mut unused)?;
         let mut added = 0;
-        let mut unused = Vec::new();
         // shared values are encoded and stored only once per call (the ids stay valid: the
         // tree is not compiled meanwhile)
         let mut shared: HashMap<*const Prepared, u32> = HashMap::new();
@@ -332,10 +340,14 @@ impl SubnetTreeBuilder {
     /// Returns the number of networks which were not in the builder before.
     fn insert_many(&self, py: Python<'_>, items: &Bound<'_, PyAny>) -> PyResult<usize> {
         let mut undo = Undo::default();
+        self.write(py).inserting += 1; // type ids stay valid until the changes are final
         let result = self.insert_all(py, items, &mut undo);
+        let mut data = self.write(py);
         if result.is_err() {
-            undo.apply(&mut self.write(py).tree);
+            undo.apply(&mut data.tree);
         }
+        data.inserting -= 1;
+        drop(data);
         result
     }
 
@@ -379,7 +391,7 @@ impl SubnetTreeBuilder {
 
     /// Removes all networks.
     fn clear(&self, py: Python<'_>) {
-        let old = std::mem::take(&mut *self.write(py));
+        let old = self.write(py).clear();
         drop(old);
     }
 

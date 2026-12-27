@@ -323,6 +323,62 @@ def test_models_must_not_lose_data():
         assert t['10.0.0.1'] == value
 
 
+def test_redefined_classes():
+    """A class defined again replaces the old one of that name once no value uses that."""
+
+    def define() -> typing.Any:
+        @dataclasses.dataclass(frozen=True)
+        class Again:
+            x: int
+
+        return Again
+
+    old, new = define(), define()
+    t = SubnetTreeBuilder()
+    t.insert_many({'10.0.0.0/8': old(1), '11.0.0.0/8': [old(2)], '12.0.0.0/8': 'x'})
+    with pytest.raises(TypeError, match='different class with the same name'):
+        t['12.0.0.0/8'] = new(1)
+    with pytest.raises(TypeError, match='different class with the same name'):
+        SubnetTreeBuilder().insert_many({'10.0.0.0/8': old(1), '11.0.0.0/8': new(1)})
+    assert isinstance(t['10.0.0.1'], old)
+
+    # a failing call restores values of the old class, so the new one is refused meanwhile
+    before = t.items()
+
+    def pairs(end):
+        yield '10.0.0.0/8', 'replaced'
+        yield '11.0.0.0/8', 'replaced'
+        yield from ((f'20.{i >> 8}.{i & 255}.0/24', i) for i in range(20_000))
+        yield from end()
+
+    for end in (lambda: [('10.0.0.0/8', new(1))], lambda: t.insert('13.0.0.0/8', new(1))):
+        with pytest.raises(TypeError, match='different class with the same name'):
+            t.insert_many(pairs(end))
+        assert t.items() == before
+        assert isinstance(t['10.0.0.1'], old)
+
+    # also if the builder is cleared before the call fails
+    def clear():
+        t.clear()
+        raise RuntimeError('source failed')
+
+    with pytest.raises(RuntimeError, match='source failed'):
+        t.insert_many(pairs(clear))
+    assert t.items() == before[:2]
+
+    # nothing uses the old class any more (an equal encoding does not bring it back)
+    t['11.0.0.0/8'] = None
+    t['10.0.0.0/8'] = None
+    t['10.0.0.0/8'] = new(1)
+    assert isinstance(t['10.0.0.1'], new)
+    assert isinstance(SubnetTreeRS.from_bytes(t.to_bytes(), value_type=new)['10.0.0.1'], new)
+    with pytest.raises(TypeError, match='different class with the same name'):
+        t['11.0.0.0/8'] = old(1)
+    t.clear()
+    t['11.0.0.0/8'] = old(1)
+    assert isinstance(t['11.0.0.1'], old)
+
+
 def test_insert_many_reuses_objects():
     calls = 0
 

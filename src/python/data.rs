@@ -44,6 +44,9 @@ pub struct Data {
     pub tree: Tree<Slot>,
     /// Classes of `tree.types()`, same order.
     pub classes: Vec<TypeInfo>,
+    /// Number of `insert_many` calls in progress. They may have to restore values, so type ids
+    /// must keep their meaning meanwhile.
+    pub inserting: usize,
 }
 
 impl Data {
@@ -54,29 +57,60 @@ impl Data {
         Self {
             tree: self.tree.clone_with(|s| s.get().map_or_else(OnceLock::new, |p| OnceLock::from(p.clone_ref(py)))),
             classes: self.classes.iter().map(|c| c.clone_ref(py)).collect(),
+            inserting: 0,
         }
     }
 
+    /// Removes all networks, and the types unless they may still be needed (see `inserting`).
+    /// Returns the previous contents, to drop after the lock is released.
+    pub fn clear(&mut self) -> Self {
+        if self.inserting == 0 {
+            return std::mem::take(self);
+        }
+        Self { tree: self.tree.take_contents(), ..Self::default() }
+    }
+
     /// Tree type ids for the local types of an encoder, registering new ones.
-    pub fn map_types(&mut self, py: Python<'_>, local: &[TypeInfo]) -> PyResult<Vec<u32>> {
-        local
-            .iter()
-            .map(|info| {
-                if let Some(pos) = self.classes.iter().position(|c| c.cls.bind(py).is(info.cls.bind(py))) {
-                    return Ok(u32::try_from(pos).expect("few types"));
-                }
-                if self.classes.iter().any(|c| c.desc == info.desc) {
+    ///
+    /// Files refer to a class by its name, so only one class of a name can be in use. A class
+    /// that was defined again (in a notebook, by a reload) gets a new id once no value uses the
+    /// previous one. `pinned` tells which types count as used although no network does.
+    /// `garbage` receives payloads to drop after the lock is released.
+    ///
+    /// # Errors
+    /// `TypeError` if another class with the same name is in use.
+    pub fn map_types(
+        &mut self,
+        py: Python<'_>,
+        local: &[TypeInfo],
+        pinned: impl Fn(u32) -> bool,
+        garbage: &mut Vec<Slot>,
+    ) -> PyResult<Vec<u32>> {
+        let same = |a: &TypeInfo, b: &TypeInfo| a.cls.is(&b.cls);
+        let mut ids = Vec::with_capacity(local.len());
+        for info in local {
+            let rival = |c: &TypeInfo| c.desc == info.desc && !same(c, info);
+            if self.classes.iter().any(rival) || local.iter().any(rival) {
+                // rare: only now find out which types are used
+                garbage.extend(self.tree.compile());
+                let used = self.tree.used_types();
+                let taken = |(id, c): (u32, &TypeInfo)| rival(c) && (used[id as usize] || pinned(id));
+                if local.iter().any(rival) || (0..).zip(&self.classes).any(taken) {
                     return Err(PyTypeError::new_err(format!(
                         "a different class with the same name {} is already used in this tree",
                         info.desc.name
                     )));
                 }
-                let id = self.tree.register_type(&info.desc);
+            }
+            let known = (0..).zip(&self.classes).find(|(_, c)| same(c, info)).map(|(id, _)| id);
+            ids.push(known.unwrap_or_else(|| {
+                let id = self.tree.add_type(&info.desc);
                 debug_assert_eq!(id as usize, self.classes.len());
                 self.classes.push(info.clone_ref(py));
-                Ok(id)
-            })
-            .collect()
+                id
+            }));
+        }
+        Ok(ids)
     }
 
     // --- lookups: the tree must be compiled -------------------------------------------------
@@ -224,7 +258,7 @@ impl Data {
         if let Some(cls) = value_type {
             check_value_types(py, &tree, &classes, cls)?;
         }
-        let data = Self { tree, classes };
+        let data = Self { tree, classes, inserting: 0 };
         if eager {
             data.materialize(py)?;
         }
