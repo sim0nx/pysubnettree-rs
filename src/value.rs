@@ -626,7 +626,7 @@ pub(crate) struct Encodings {
 }
 
 impl Encodings {
-    pub fn len(&self) -> usize {
+    pub const fn len(&self) -> usize {
         self.ends.len()
     }
 
@@ -660,7 +660,7 @@ impl Encodings {
         self.ends.shrink_to_fit();
     }
 
-    fn memory_usage(&self) -> usize {
+    const fn memory_usage(&self) -> usize {
         self.data.capacity() + self.ends.capacity() * size_of::<u64>()
     }
 }
@@ -763,12 +763,12 @@ impl<P> ValueStore<P> {
     }
 
     #[must_use]
-    pub fn len(&self) -> usize {
+    pub const fn len(&self) -> usize {
         self.payloads.len()
     }
 
     #[must_use]
-    pub fn is_empty(&self) -> bool {
+    pub const fn is_empty(&self) -> bool {
         self.payloads.is_empty()
     }
 

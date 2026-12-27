@@ -209,7 +209,7 @@ impl<P> Tree<P> {
 
     /// Number of distinct values stored (may include unreferenced values until compiled).
     #[must_use]
-    pub fn value_count(&self) -> usize {
+    pub const fn value_count(&self) -> usize {
         self.values.len()
     }
 

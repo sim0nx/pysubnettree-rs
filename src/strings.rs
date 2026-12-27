@@ -31,12 +31,12 @@ impl Strings {
     }
 
     #[must_use]
-    pub fn len(&self) -> usize {
+    pub const fn len(&self) -> usize {
         self.ends.len()
     }
 
     #[must_use]
-    pub fn is_empty(&self) -> bool {
+    pub const fn is_empty(&self) -> bool {
         self.ends.is_empty()
     }
 
@@ -84,7 +84,7 @@ impl Strings {
 
     /// Approximate memory used in bytes.
     #[must_use]
-    pub fn memory_usage(&self) -> usize {
+    pub const fn memory_usage(&self) -> usize {
         self.data.capacity() + self.ends.capacity() * size_of::<u32>()
     }
 }

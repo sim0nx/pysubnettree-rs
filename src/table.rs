@@ -568,7 +568,7 @@ impl<A: Addr> PrefixTable<A> {
 
     /// Number of disjoint intervals of the compiled lookup structure.
     #[must_use]
-    pub fn interval_count(&self) -> usize {
+    pub const fn interval_count(&self) -> usize {
         self.starts.len()
     }
 
@@ -737,20 +737,20 @@ mod tests {
                 let addr = (((rng.next() % 4096) as u32) << 20) | low_bits;
                 let len = (rng.next() % 33) as u8;
                 let key = (addr.network(len), len);
-                if rng.next() % 5 == 0 {
+                if rng.next().is_multiple_of(5) {
                     assert_eq!(t.remove(key), reference.remove(&key));
                 } else {
                     assert_eq!(t.insert(key, i as u32), reference.insert(key, i as u32));
                 }
                 assert_eq!(t.len(), reference.len());
-                if rng.next() % 50 == 0 {
+                if rng.next().is_multiple_of(50) {
                     t.compile();
                 }
             }
             t.compile();
             let prefixes: Vec<_> = reference.iter().map(|(&k, &v)| (k, v)).collect();
             for _ in 0..2000 {
-                let addr = if rng.next() % 2 == 0 {
+                let addr = if rng.next().is_multiple_of(2) {
                     rng.next() as u32
                 } else {
                     // probe near prefix boundaries

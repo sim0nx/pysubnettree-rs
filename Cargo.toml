@@ -2,7 +2,7 @@
 name = "pysubnettree-rs"
 version = "0.5.1"
 edition = "2024"
-rust-version = "1.85"
+rust-version = "1.88"
 description = "Fast, memory-efficient longest-prefix-match lookups of IPv4/IPv6 subnets for Python"
 license = "Apache-2.0"
 readme = "README.md"
