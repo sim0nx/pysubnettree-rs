@@ -52,7 +52,11 @@ levels deep:
 - frozen dataclasses: `@dataclass(frozen=True)`, with all fields in `__init__`
 - frozen pydantic models: `model_config = ConfigDict(frozen=True)`. They are stored by field
   name and validated by field name when restored, so field aliases work. This needs pydantic
-  2.11 or newer; with older versions, models with aliases raise an error on insert
+  2.11 or newer; with older versions, models with aliases raise an error on insert. Models are
+  stored as `model_dump(mode='json')`: a model with data this leaves out or changes raises
+  `ValueError` on insert, for example a `SecretStr`, a value in an `exclude=True` field, a
+  subclass instance in a field of the base class, or a `date` in an `Any` field. Private
+  attributes are not stored
 
 Anything else raises `TypeError` on insert. This ensures every tree can be saved to disk without
 `pickle`, and every value comes back as what was inserted. Subclasses of the built-in types are

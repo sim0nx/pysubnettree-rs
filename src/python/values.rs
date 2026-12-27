@@ -20,6 +20,7 @@ use crate::value::{Fields, MAX_DEPTH, TypeDesc, TypeKind, Value};
 
 static MAPPING_PROXY: PyOnceLock<Py<PyType>> = PyOnceLock::new();
 static ENUM: PyOnceLock<Py<PyType>> = PyOnceLock::new();
+static DATACLASS_FIELDS: PyOnceLock<Py<PyAny>> = PyOnceLock::new();
 
 /// `obj` as a `T`: with `exact`, only an instance of exactly `T`, not of a subclass.
 fn cast<'a, 'py, T: PyTypeInfo>(obj: &'a Bound<'py, PyAny>, exact: bool) -> Option<&'a Bound<'py, T>> {
@@ -86,7 +87,7 @@ pub fn classify(cls: &Bound<'_, PyType>) -> PyResult<Option<TypeInfo>> {
         let desc = TypeDesc { kind: TypeKind::Dataclass, name: name.into() };
         return Ok(Some(TypeInfo { cls: cls.clone().unbind(), desc, fields, by_name: false }));
     }
-    if cls.hasattr(pyo3::intern!(py, "model_validate"))? && cls.hasattr(pyo3::intern!(py, "model_dump"))? {
+    if is_model(cls)? {
         let frozen = cls.getattr("model_config")?.call_method1("get", ("frozen",))?.is_truthy()?;
         if !frozen {
             return Err(PyTypeError::new_err(format!(
@@ -246,6 +247,98 @@ impl Encoder {
             type_name(obj)
         )))
     }
+}
+
+/// Compares an inserted value with the object rebuilt from its encoding. Returns where they
+/// differ (a path such as `.owner.name` or `[0]`, empty for the value itself), or `None` if the
+/// value survives.
+///
+/// The documented conversions are no difference: outside of pydantic models `list` becomes
+/// `tuple` and `dict` a read-only mapping. Everything else must have the same type and be equal.
+/// Dataclasses and models are compared field by field. For models this includes the fields left
+/// out of `model_dump` and the extra ones, but not private attributes: these are state, not data
+/// (e.g. a lock, which never equals another one), and are not stored.
+///
+/// # Errors
+/// Errors raised by the `__eq__` of a value.
+pub fn difference(a: &Bound<'_, PyAny>, b: &Bound<'_, PyAny>) -> PyResult<Option<String>> {
+    difference_inner(a, b, false)
+}
+
+/// `model`: inside a pydantic model, which restores the types of its fields itself.
+fn difference_inner(a: &Bound<'_, PyAny>, b: &Bound<'_, PyAny>, model: bool) -> PyResult<Option<String>> {
+    let py = a.py();
+    if a.is(b) {
+        return Ok(None);
+    }
+    let here = || Ok(Some(String::new()));
+    let cls = a.get_type();
+    let same_type = cls.is(b.get_type());
+    if a.is_exact_instance_of::<PyList>() || a.is_exact_instance_of::<PyTuple>() {
+        if !(same_type || !model && b.is_exact_instance_of::<PyTuple>()) || a.len()? != b.len()? {
+            return here();
+        }
+        for (i, (x, y)) in a.try_iter()?.zip(b.try_iter()?).enumerate() {
+            if let Some(path) = difference_inner(&x?, &y?, model)? {
+                return Ok(Some(format!("[{i}]{path}")));
+            }
+        }
+        return Ok(None);
+    }
+    let proxy = MAPPING_PROXY.import(py, "types", "MappingProxyType")?;
+    if a.is_exact_instance_of::<PyDict>() || cls.is(proxy) {
+        if !(same_type || !model && b.get_type().is(proxy)) || a.len()? != b.len()? {
+            return here();
+        }
+        for item in a.call_method0(pyo3::intern!(py, "items"))?.try_iter()? {
+            let (key, x): (Bound<'_, PyAny>, Bound<'_, PyAny>) = item?.extract()?;
+            if !b.contains(&key)? {
+                return here();
+            }
+            if let Some(path) = difference_inner(&x, &b.get_item(&key)?, model)? {
+                return Ok(Some(format!("[{}]{path}", key.repr()?)));
+            }
+        }
+        return Ok(None);
+    }
+    if !same_type {
+        return here();
+    }
+    let field = |name: &Bound<'_, PyString>, model: bool| -> PyResult<Option<String>> {
+        let path = difference_inner(&a.getattr(name)?, &b.getattr(name)?, model)?;
+        Ok(path.map(|path| format!(".{name}{path}")))
+    };
+    if cls.hasattr(pyo3::intern!(py, "__dataclass_fields__"))? {
+        for f in DATACLASS_FIELDS.import(py, "dataclasses", "fields")?.call1((&cls,))?.try_iter()? {
+            if let Some(path) = field(&f?.getattr("name")?.cast_into::<PyString>()?, model)? {
+                return Ok(Some(path));
+            }
+        }
+        return Ok(None);
+    }
+    if is_model(&cls)? {
+        for name in cls.getattr(pyo3::intern!(py, "model_fields"))?.try_iter()? {
+            if let Some(path) = field(&name?.cast_into::<PyString>()?, true)? {
+                return Ok(Some(path));
+            }
+        }
+        let extra = pyo3::intern!(py, "model_extra");
+        return difference_inner(&a.getattr(extra)?, &b.getattr(extra)?, true);
+    }
+    // a NaN does not equal itself
+    if let (Ok(x), Ok(y)) = (a.cast::<PyFloat>(), b.cast::<PyFloat>())
+        && x.value().is_nan()
+        && y.value().is_nan()
+    {
+        return Ok(None);
+    }
+    if a.eq(b)? { Ok(None) } else { here() }
+}
+
+/// True for pydantic model classes (detected by their methods, pydantic is no dependency).
+fn is_model(cls: &Bound<'_, PyType>) -> PyResult<bool> {
+    let py = cls.py();
+    Ok(cls.hasattr(pyo3::intern!(py, "model_validate"))? && cls.hasattr(pyo3::intern!(py, "model_dump"))?)
 }
 
 /// True for frozen dataclass / pydantic instances: immutable enough to cache their encoding by

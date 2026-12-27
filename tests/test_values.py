@@ -5,6 +5,8 @@ import dataclasses
 import datetime as dt
 import enum
 import pickle
+import random
+import threading
 import types
 import typing
 
@@ -258,6 +260,69 @@ def test_values_must_survive_rebuilding():
     assert found.score != found.score, 'a NaN field is not mistaken for a change'
 
 
+def test_models_must_not_lose_data():
+    """Models are stored as `model_dump(mode='json')`: what it drops or changes is rejected."""
+
+    class Frozen(pydantic.BaseModel):
+        model_config = pydantic.ConfigDict(frozen=True, extra='allow')
+
+    class Base(Frozen):
+        a: int = 0
+
+    class Sub(Base):
+        b: int = 0
+
+    class Item(Frozen):
+        token: pydantic.SecretStr | None = None
+        note: str = pydantic.Field(default='', exclude=True)
+        base: Base = Base()
+        anything: typing.Any = None
+        score: float = float('nan')  # survives, although it does not equal itself
+        many: tuple[Base, ...] = ()
+        _lock: typing.Any = pydantic.PrivateAttr(default_factory=threading.Lock)
+
+    @dataclasses.dataclass(frozen=True)
+    class Outer:
+        items: list[Item]
+
+    lossy = [
+        (Item(token=pydantic.SecretStr('hunter2')), r'at Item\.token'),
+        (Item(note='excluded'), r'at Item\.note'),
+        (Item(base=Sub(b=1)), r'at Item\.base'),
+        (Item(many=(Base(), Sub(b=1))), r'at Item\.many\[1\]'),
+        (Item(anything=dt.date(2000, 1, 1)), r'at Item\.anything'),
+        (Item(anything=(1, 2)), r'at Item\.anything'),
+        (Item(anything=float('nan')), r'at Item\.anything'),  # dumped as None
+        (Item(anything={'x': [1, dt.date(2000, 1, 1)]}), r"at Item\.anything\['x'\]\[1\]"),
+        (Item.model_validate({'more': dt.date(2000, 1, 1)}), r"at Item\['more'\]"),
+        ([{'k': Outer([Item(), Item(note='x')])}], r"at list\[0\]\['k'\]\.items\[1\]\.note"),
+    ]
+    t = SubnetTreeBuilder()
+    for value, match in lossy:
+        with pytest.raises(ValueError, match=match) as error:
+            t['10.0.0.0/8'] = value
+        assert 'hunter2' not in str(error.value)
+    assert len(t) == 0
+
+    # what survives is accepted; private attributes (here a lock) are state, not data
+    fine = Item.model_validate({'base': {'a': 3}, 'anything': {'x': [1.5, None]}, 'more': 'extra'})
+    t['10.0.0.0/8'] = Outer([fine])
+    for source in (t, t.build(), SubnetTreeRS.from_bytes(t.to_bytes(), types=[Outer, Item])):
+        found: typing.Any = source['10.0.0.1']
+        item = found.items[0]
+        assert (item.base, item.anything['x'], item.model_extra) == (Base(a=3), [1.5, None], {'more': 'extra'})
+
+    # sets have no order: equal ones may be dumped in a different one after rebuilding
+    class Tags(Frozen):
+        tags: frozenset[int]
+
+    rnd = random.Random(1)  # noqa: S311
+    for _ in range(200):
+        value = Tags(tags=frozenset(rnd.sample(range(1000), 6)))
+        t['10.0.0.0/8'] = value
+        assert t['10.0.0.1'] == value
+
+
 def test_insert_many_reuses_objects():
     calls = 0
 
@@ -273,7 +338,7 @@ def test_insert_many_reuses_objects():
     shared = Counted(asn=1)
     t = SubnetTreeBuilder(value_type=Counted)
     assert t.insert_many((f'10.{i}.0.0/16', shared) for i in range(256)) == 256
-    assert calls == 2, 'the same object is converted once per call, and its rebuilt copy once to compare'
+    assert calls == 1, 'the same object is converted once per call'
     assert t['10.7.0.1'] == shared
 
 

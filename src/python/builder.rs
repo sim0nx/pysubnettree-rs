@@ -13,9 +13,9 @@ use pyo3::{PyTraverseError, PyVisit};
 use super::data::{Collected, Data, Payload, Slot, check_value_type, missing, repr, stats_dict, to_pairs};
 use super::frozen::SubnetTreeRS;
 use super::keys::{extract_key, extract_network};
-use super::values::{Encoder, TypeInfo, build, is_cacheable};
+use super::values::{Encoder, TypeInfo, build, difference, is_cacheable};
 use crate::tree::{Network, Tree};
-use crate::value::{Value, encode};
+use crate::value::Value;
 
 /// Number of `(network, value)` pairs converted before taking the lock in `insert_many`.
 const INSERT_CHUNK: usize = 16 * 1024;
@@ -88,19 +88,6 @@ fn has_objects(v: &Value) -> bool {
         Value::Map(fields) => fields.iter().any(|(_, v)| has_objects(v)),
         _ => false,
     }
-}
-
-/// True if two values are identical: same types and contents, floats compared by their bits (a
-/// NaN equals itself, unlike in Python). Compares their encodings, with one string numbering for
-/// both.
-fn same_value(a: &Value, b: &Value) -> bool {
-    let mut ids: HashMap<String, u32> = HashMap::new();
-    let mut intern = |s: &str| {
-        let next = u32::try_from(ids.len()).expect("few strings");
-        *ids.entry(s.to_owned()).or_insert(next)
-    };
-    let a = encode(a, None, &mut intern);
-    a == encode(b, None, &mut intern)
 }
 
 /// Exact instances of immutable scalar types are their own read-only representation.
@@ -188,14 +175,16 @@ impl SubnetTreeBuilder {
             // the object is built on first use; building it once now raises errors (e.g. of a
             // `__post_init__` or a validator) here rather than in a later lookup
             let rebuilt = build(py, &converted, &encoder.types)?;
-            // and it must be what was inserted: a `__post_init__` or validator which changes its
-            // input would change the value again every time it is rebuilt from its fields
-            if !same_value(&encoder.encode(&rebuilt)?, &converted) {
+            // and it must be what was inserted. The objects are compared, not their encodings:
+            // `model_dump` may leave data out (excluded fields) or change it (secrets), then the
+            // encodings are equal although data is lost; and it lists a set in any order
+            if let Some(path) = difference(value, &rebuilt)? {
+                // the message names the place, not the contents: they may be secret
+                let name = value.get_type().name()?;
                 return Err(PyValueError::new_err(format!(
-                    "{} changes when it is rebuilt from its fields (got {}); values whose \
-                     __post_init__ or validators change their input can not be stored",
-                    value.repr()?,
-                    rebuilt.repr()?
+                    "{name} value changes when it is rebuilt from its stored fields (at {name}{path}) and can not \
+                     be stored: a __post_init__ or validator changes its input, or a pydantic model does not \
+                     include all of its data in model_dump(mode='json') (secrets, excluded fields, subclasses)"
                 )));
             }
         }
